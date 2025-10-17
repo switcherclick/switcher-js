@@ -1,1 +1,357 @@
+/**
+ * Switcher SDK - JavaScript wrapper for the Switcher Arbitrage API
+ * 
+ * A simple, easy-to-use SDK for finding and executing arbitrage opportunities
+ * on Solana using the Switcher API.
+ * 
+ * @author Switcher Team
+ * @version 1.0.0
+ */
 
+const axios = require('axios');
+
+class SwitcherSDK {
+  /**
+   * Initialize the Switcher SDK
+   * @param {string} apiKey - Your Switcher API key
+   * @param {string} baseURL - API base URL (default: http://api.switcher.click)
+   * @param {number} timeout - Request timeout in milliseconds (default: 30000)
+   */
+  constructor(apiKey, baseURL = 'http://api.switcher.click', timeout = 30000) {
+    if (!apiKey) {
+      throw new Error('API key is required. Get one from https://switcher.click');
+    }
+
+    this.apiKey = apiKey;
+    this.baseURL = baseURL.replace(/\/$/, ''); // Remove trailing slash
+    this.timeout = timeout;
+
+    // Configure axios instance
+    this.client = axios.create({
+      baseURL: this.baseURL,
+      timeout: this.timeout,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-API-Key': this.apiKey,
+        'User-Agent': 'Switcher-SDK/1.0.0'
+      }
+    });
+
+    // Add response interceptor for error handling
+    this.client.interceptors.response.use(
+      (response) => response,
+      (error) => this._handleError(error)
+    );
+  }
+
+  /**
+   * Check API health and connectivity
+   * @returns {Promise<Object>} Health status
+   */
+  async health() {
+    try {
+      const response = await this.client.get('/health');
+      return {
+        success: true,
+        data: response.data
+      };
+    } catch (error) {
+      return {
+        success: false,
+        error: error.message
+      };
+    }
+  }
+
+  /**
+   * Get wallet balance
+   * @param {string} privateKey - Base58 encoded private key
+   * @returns {Promise<Object>} Wallet balance information
+   */
+  async getBalance(privateKey) {
+    this._validatePrivateKey(privateKey);
+
+    try {
+      const response = await this.client.post('/wallet/balance', {
+        privateKey
+      });
+
+      return {
+        success: true,
+        data: response.data.data
+      };
+    } catch (error) {
+      return {
+        success: false,
+        error: error.message
+      };
+    }
+  }
+
+  /**
+   * Find arbitrage opportunities for a token
+   * @param {string} tokenAddress - Solana token address
+   * @param {string} privateKey - Base58 encoded private key
+   * @returns {Promise<Object>} Arbitrage opportunities
+   */
+  async findArbitrage(tokenAddress, privateKey) {
+    this._validateTokenAddress(tokenAddress);
+    this._validatePrivateKey(privateKey);
+
+    try {
+      const response = await this.client.post('/arbitrage/find', {
+        tokenAddress,
+        privateKey
+      });
+
+      return {
+        success: true,
+        data: response.data.data
+      };
+    } catch (error) {
+      return {
+        success: false,
+        error: error.message
+      };
+    }
+  }
+
+  /**
+   * Execute an arbitrage opportunity
+   * @param {string} tokenAddress - Solana token address
+   * @param {string} privateKey - Base58 encoded private key
+   * @param {number} opportunityIndex - Index of opportunity to execute (default: 0)
+   * @returns {Promise<Object>} Execution result
+   */
+  async executeArbitrage(tokenAddress, privateKey, opportunityIndex = 0) {
+    this._validateTokenAddress(tokenAddress);
+    this._validatePrivateKey(privateKey);
+
+    if (typeof opportunityIndex !== 'number' || opportunityIndex < 0) {
+      throw new Error('Opportunity index must be a non-negative number');
+    }
+
+    try {
+      const response = await this.client.post('/arbitrage/execute', {
+        tokenAddress,
+        privateKey,
+        opportunityIndex
+      });
+
+      return {
+        success: true,
+        data: response.data.data
+      };
+    } catch (error) {
+      return {
+        success: false,
+        error: error.message
+      };
+    }
+  }
+
+  /**
+   * Send SOL to another wallet
+   * @param {string} privateKey - Base58 encoded private key
+   * @param {string} toAddress - Recipient wallet address
+   * @param {number} amount - Amount of SOL to send
+   * @returns {Promise<Object>} Transaction result
+   */
+  async sendSOL(privateKey, toAddress, amount) {
+    this._validatePrivateKey(privateKey);
+    this._validateTokenAddress(toAddress); // Same validation as token address
+    
+    if (typeof amount !== 'number' || amount <= 0) {
+      throw new Error('Amount must be a positive number');
+    }
+
+    try {
+      const response = await this.client.post('/wallet/send', {
+        privateKey,
+        toAddress,
+        amount
+      });
+
+      return {
+        success: true,
+        data: response.data.data
+      };
+    } catch (error) {
+      return {
+        success: false,
+        error: error.message
+      };
+    }
+  }
+
+  /**
+   * Find and execute the best arbitrage opportunity in one call
+   * @param {string} tokenAddress - Solana token address
+   * @param {string} privateKey - Base58 encoded private key
+   * @param {Object} options - Options for execution
+   * @param {number} options.minProfitUSD - Minimum profit in USD (default: 0.001)
+   * @param {string} options.riskLevel - Maximum risk level: 'LOW', 'MEDIUM', 'HIGH' (default: 'MEDIUM')
+   * @returns {Promise<Object>} Combined find and execute result
+   */
+  async autoArbitrage(tokenAddress, privateKey, options = {}) {
+    const { minProfitUSD = 0.001, riskLevel = 'MEDIUM' } = options;
+
+    // Step 1: Find opportunities
+    const findResult = await this.findArbitrage(tokenAddress, privateKey);
+    
+    if (!findResult.success) {
+      return findResult;
+    }
+
+    const opportunities = findResult.data.opportunities || [];
+    
+    if (opportunities.length === 0) {
+      return {
+        success: false,
+        error: 'No arbitrage opportunities found'
+      };
+    }
+
+    // Step 2: Filter by criteria
+    const riskLevels = ['LOW', 'MEDIUM', 'HIGH'];
+    const maxRiskIndex = riskLevels.indexOf(riskLevel.toUpperCase());
+    
+    const filteredOpportunities = opportunities.filter(opp => {
+      const oppRiskIndex = riskLevels.indexOf(opp.riskLevel);
+      return opp.totalProfit >= minProfitUSD && oppRiskIndex <= maxRiskIndex;
+    });
+
+    if (filteredOpportunities.length === 0) {
+      return {
+        success: false,
+        error: `No opportunities found matching criteria (min profit: $${minProfitUSD}, max risk: ${riskLevel})`
+      };
+    }
+
+    // Step 3: Execute the best opportunity
+    const bestOpportunity = filteredOpportunities[0];
+    const originalIndex = opportunities.indexOf(bestOpportunity);
+
+    const executeResult = await this.executeArbitrage(tokenAddress, privateKey, originalIndex);
+
+    return {
+      success: executeResult.success,
+      data: {
+        findResult: findResult.data,
+        selectedOpportunity: bestOpportunity,
+        executionResult: executeResult.data
+      },
+      error: executeResult.error
+    };
+  }
+
+  /**
+   * Get detailed information about a token
+   * @param {string} tokenAddress - Solana token address
+   * @param {string} privateKey - Base58 encoded private key (for authentication)
+   * @returns {Promise<Object>} Token information and available pools
+   */
+  async getTokenInfo(tokenAddress, privateKey) {
+    const result = await this.findArbitrage(tokenAddress, privateKey);
+    
+    if (!result.success) {
+      return result;
+    }
+
+    const data = result.data;
+    return {
+      success: true,
+      data: {
+        tokenAddress: data.tokenAddress,
+        poolsFound: data.poolsAnalyzed,
+        validPools: data.validPriceCalculations,
+        opportunitiesCount: data.opportunities.length,
+        bestOpportunity: data.opportunities[0] || null,
+        timestamp: data.timestamp
+      }
+    };
+  }
+
+  /**
+   * Validate private key format
+   * @private
+   */
+  _validatePrivateKey(privateKey) {
+    if (!privateKey || typeof privateKey !== 'string') {
+      throw new Error('Private key is required and must be a string');
+    }
+    
+    if (privateKey.length < 80 || privateKey.length > 90) {
+      throw new Error('Private key appears to be invalid (wrong length)');
+    }
+  }
+
+  /**
+   * Validate token address format
+   * @private
+   */
+  _validateTokenAddress(address) {
+    if (!address || typeof address !== 'string') {
+      throw new Error('Token address is required and must be a string');
+    }
+    
+    if (address.length < 32 || address.length > 44) {
+      throw new Error('Token address appears to be invalid (wrong length)');
+    }
+  }
+
+  /**
+   * Handle API errors
+   * @private
+   */
+  _handleError(error) {
+    if (error.response) {
+      // API responded with error status
+      const status = error.response.status;
+      const data = error.response.data;
+      
+      let message = data.error || 'API request failed';
+      
+      switch (status) {
+        case 401:
+          message = 'Invalid API key. Please check your credentials.';
+          break;
+        case 429:
+          message = `Rate limit exceeded. ${data.retryAfter ? `Retry after ${data.retryAfter} seconds.` : ''}`;
+          break;
+        case 503:
+          message = 'API service temporarily unavailable. Please try again later.';
+          break;
+      }
+      
+      const apiError = new Error(message);
+      apiError.status = status;
+      apiError.response = data;
+      throw apiError;
+      
+    } else if (error.request) {
+      // Network error
+      throw new Error('Network error: Unable to connect to Switcher API');
+    } else {
+      // Other error
+      throw error;
+    }
+  }
+
+  /**
+   * Get SDK version and info
+   * @returns {Object} SDK information
+   */
+  static getInfo() {
+    return {
+      name: 'Switcher SDK',
+      version: '1.0.0',
+      description: 'JavaScript SDK for Switcher Arbitrage API',
+      author: 'Switcher Team',
+      repository: 'https://github.com/switcher-team/switcher-sdk',
+      documentation: 'https://docs.switcher.click'
+    };
+  }
+}
+
+module.exports = SwitcherSDK;
